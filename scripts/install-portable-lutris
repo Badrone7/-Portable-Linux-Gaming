@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rootless Lutris installer for Debian/Ubuntu-style x86_64 glibc systems.
+
+case "$(uname -m)" in
+  x86_64|amd64) ;;
+  *) echo "Unsupported CPU: $(uname -m). This installer supports x86_64." >&2; exit 1 ;;
+esac
+for tool in curl dpkg-deb python3; do
+  command -v "$tool" >/dev/null || { echo "Missing host tool: $tool" >&2; exit 1; }
+done
+python3 - <<'PY'
+import sys
+missing = []
+for module in ("gi", "yaml", "requests"):
+    try: __import__(module)
+    except ImportError: missing.append(module)
+if missing:
+    print("Missing Python modules: " + ", ".join(missing), file=sys.stderr)
+    print("Lutris needs host PyGObject/GTK and PyYAML libraries.", file=sys.stderr)
+    raise SystemExit(1)
+PY
+
+install_root="${XDG_DATA_HOME:-$HOME/.local/share}/portable-lutris"
+bin_root="$HOME/.local/bin"
+mkdir -p "$install_root" "$bin_root"
+if ! PYTHONPATH="$install_root/python" python3 -c 'import PIL, lxml, setproctitle, magic' 2>/dev/null; then
+  echo "Installing portable Python dependencies..."
+  python3 -m pip install --disable-pip-version-check --no-warn-script-location \
+    --upgrade --target "$install_root/python" \
+    'Pillow>=9' lxml setproctitle python-magic
+fi
+
+release_json="$(curl -fL --retry 3 --connect-timeout 20 \
+  -H 'Accept: application/vnd.github+json' \
+  -H 'X-GitHub-Api-Version: 2022-11-28' \
+  https://api.github.com/repos/lutris/lutris/releases/latest)"
+tag="$(printf '%s' "$release_json" | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n1)"
+download_url="$(printf '%s' "$release_json" |
+  sed -n 's/.*"browser_download_url": *"\([^"]*_all\.deb\)".*/\1/p' | head -n1)"
+[[ -n "$tag" && -n "$download_url" ]] || { echo "Could not find latest Lutris package." >&2; exit 1; }
+
+version_dir="$install_root/lutris-$tag"
+if [[ ! -x "$version_dir/usr/games/lutris" ]]; then
+  package="$install_root/${download_url##*/}"
+  echo "Downloading Lutris $tag..."
+  curl -fL --retry 3 --connect-timeout 20 -o "$package.part" "$download_url"
+  mv "$package.part" "$package"
+  temp_dir="$(mktemp -d "$install_root/unpack.XXXXXX")"
+  trap 'rm -rf -- "$temp_dir"' EXIT
+  dpkg-deb -x "$package" "$temp_dir"
+  mv "$temp_dir" "$version_dir"
+  trap - EXIT
+  rm -f "$package"
+fi
+ln -sfn "$version_dir" "$install_root/current"
+
+launcher="$bin_root/lutris-portable"
+cat >"$launcher" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="${XDG_DATA_HOME:-$HOME/.local/share}/portable-lutris/current"
+export PYTHONPATH="${root%/current}/python:$root/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+export LUTRIS_ALLOW_LOCAL_PYTHON_PACKAGES=1
+export LUTRIS_SHARE_DIR="$root/usr/share/lutris"
+export PATH="$HOME/.local/bin:$PATH"
+exec python3 "$root/usr/games/lutris" "$@"
+LAUNCHER
+chmod 0755 "$launcher"
+ln -sfn "$launcher" "$bin_root/lutris"
+
+wine_current="${XDG_DATA_HOME:-$HOME/.local/share}/portable-wine/current"
+if [[ -x "$wine_current/bin/wine" ]]; then
+  runner_root="${XDG_DATA_HOME:-$HOME/.local/share}/lutris/runners/wine"
+  mkdir -p "$runner_root"
+  ln -sfn "$wine_current" "$runner_root/portable-wine"
+fi
+
+desktop_root="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$desktop_root"
+cat >"$desktop_root/lutris-portable.desktop" <<DESKTOP
+[Desktop Entry]
+Name=Lutris Portable
+Comment=Rootless game launcher
+Exec=$launcher %U
+Icon=$version_dir/usr/share/icons/hicolor/scalable/apps/net.lutris.Lutris.svg
+Terminal=false
+Type=Application
+Categories=Game;
+MimeType=x-scheme-handler/lutris;
+DESKTOP
+echo "Installed Lutris $tag without sudo."
+echo "Run: $launcher"

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rootless Wine installer for x86_64 glibc Linux systems.
+
+case "$(uname -m)" in
+  x86_64|amd64) ;;
+  *) echo "Unsupported CPU: $(uname -m). This installer needs x86_64 Linux." >&2; exit 1 ;;
+esac
+
+for tool in curl tar sha256sum; do
+  command -v "$tool" >/dev/null || { echo "Missing required host tool: $tool" >&2; exit 1; }
+done
+
+install_root="${XDG_DATA_HOME:-$HOME/.local/share}/portable-wine"
+prefix_root="${WINEPREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/wineprefixes/games}"
+bin_root="$HOME/.local/bin"
+mkdir -p "$install_root" "$prefix_root" "$bin_root"
+
+echo "Finding latest Wine staging WOW64 build..."
+release_json="$(curl -fL --retry 3 --connect-timeout 20 \
+  -H 'Accept: application/vnd.github+json' \
+  -H 'X-GitHub-Api-Version: 2022-11-28' \
+  'https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page=30')"
+download_url="$(printf '%s' "$release_json" |
+  sed -n 's/.*"browser_download_url": *"\([^"]*wine-[0-9][^"]*-staging-amd64-wow64\.tar\.xz\)".*/\1/p' |
+  head -n 1)"
+[[ -n "$download_url" ]] || { echo "Could not find Wine archive." >&2; exit 1; }
+
+archive_name="${download_url##*/}"
+version="${archive_name#wine-}"
+version="${version%-staging-amd64-wow64.tar.xz}"
+version_dir="$install_root/wine-$version-staging-amd64-wow64"
+archive="$install_root/$archive_name"
+
+if [[ ! -x "$version_dir/bin/wine" ]]; then
+  echo "Downloading $archive_name..."
+  curl -fL --retry 3 --connect-timeout 20 -o "$archive.part" "$download_url"
+  mv "$archive.part" "$archive"
+  echo "SHA256: $(sha256sum "$archive" | cut -d' ' -f1)"
+  temp_dir="$(mktemp -d "$install_root/unpack.XXXXXX")"
+  trap 'rm -rf -- "$temp_dir"' EXIT
+  tar -xJf "$archive" -C "$temp_dir"
+  extracted="$(find "$temp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+  [[ -n "$extracted" ]] || { echo "Archive contained no directory." >&2; exit 1; }
+  mv "$extracted" "$version_dir"
+  rm -f "$archive"
+  rmdir "$temp_dir"
+  trap - EXIT
+fi
+
+ln -sfn "$version_dir" "$install_root/current"
+launcher="$bin_root/wine-game"
+cat >"$launcher" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+wine_root="${XDG_DATA_HOME:-$HOME/.local/share}/portable-wine/current"
+export WINEPREFIX="${WINEPREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/wineprefixes/games}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export PATH="$wine_root/bin:$PATH"
+mkdir -p "$WINEPREFIX"
+if [[ $# -eq 0 ]]; then exec "$wine_root/bin/winecfg"; fi
+exec "$wine_root/bin/wine" "$@"
+LAUNCHER
+chmod 0755 "$launcher"
+ln -sfn "$launcher" "$bin_root/wine"
+ln -sfn "$version_dir/bin/wineserver" "$bin_root/wineserver"
+
+echo "Initializing game prefix..."
+WINEPREFIX="$prefix_root" WINEDEBUG=-all "$version_dir/bin/wineboot" -u
+"$version_dir/bin/wineserver" -w
+echo "Installed Wine $version without sudo."
+echo "Run game: $launcher /path/to/game.exe"
+
