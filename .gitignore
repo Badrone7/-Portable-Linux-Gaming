@@ -3,3 +3,22 @@
 *.tar.xz
 unpack.*
 
+# Logs and temporary output
+*.log
+tmp/
+dist/
+build/
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*~
+*.swp
+
+# Local test data and downloaded runtimes
+.cache/
+wineprefixes/
+portable-wine/
+portable-lutris/
+

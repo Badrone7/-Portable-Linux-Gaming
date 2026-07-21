@@ -54,6 +54,28 @@ the installed portable Wine build as runner `portable-wine`.
 Run installers again. They discover current upstream releases and switch the
 `current` symlink after successful extraction.
 
+## Project tree
+
+```text
+portable-linux-gaming/
+├── .github/
+│   └── ISSUE_TEMPLATE/
+│       ├── bug_report.md
+│       └── feature_request.md
+├── scripts/
+│   ├── install-portable-lutris
+│   └── install-portable-wine
+├── .gitignore
+├── CONTRIBUTING.md
+├── LICENSE
+├── README.md
+├── ROADMAP.md
+├── SECURITY.md
+└── install-all.sh
+```
+
+See [ROADMAP.md](ROADMAP.md) for planned work.
+
 ## Upstream projects
 
 - [Wine builds by Kron4ek](https://github.com/Kron4ek/Wine-Builds)
